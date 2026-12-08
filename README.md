@@ -138,6 +138,18 @@ The installer places files at:
 
 > **HPC / headless systems:** If no browser is available, run `huggingface-cli login` in your terminal first, then run `vhamster-install-models`.
 
+For an offline Slurm job, install on an internet-connected node into a directory visible inside the compute container. The Hugging Face account used during setup needs access to both the [NTv3 weights](https://huggingface.co/InstaDeepAI/NTv3_650M_pre) and the [NTv3 Python modules](https://huggingface.co/InstaDeepAI/ntv3_base_model).
+
+```bash
+# Connected node
+vhamster-install-models -o /shared/vhamster-models
+
+# Compute node, with the same directory mounted inside the container
+HF_HUB_OFFLINE=1 vhamster --ensemble-dir /shared/vhamster-models --fasta input.fasta --output results
+```
+
+To repair a directory prepared with v1.4.1, run `vhamster-install-models --only ntv3 -o /shared/vhamster-models` with the updated installer on the connected node. Use the updated VHAMSTeR for inference as well.
+
 > **Cluster shared installations:** The base model only needs to be downloaded once per shared filesystem location. If a colleague has already installed into the same `<install_root>`, you do not need to run it again.
 
 Once installed, vhamster will find the geNomad database automatically. If you have an existing geNomad database elsewhere, you can point to it with `--genomad-db`:

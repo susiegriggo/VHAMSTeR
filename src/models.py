@@ -669,10 +669,10 @@ def load_model_and_tokenizer(
                     if train_config.get('model_type'):
                         model_type = train_config['model_type']
                         print(f"  Using model_type from config: {model_type}")
-                    if train_config.get('model'):
+                    if base_model_name is None and train_config.get('model'):
                         base_model_name = train_config['model']
                         print(f"  Using base model from config: {base_model_name}")
-                    if train_config.get('tokenizer'):
+                    if base_tokenizer_name is None and train_config.get('tokenizer'):
                         base_tokenizer_name = train_config['tokenizer']
                         print(f"  Using tokenizer from config: {base_tokenizer_name}")
                     break

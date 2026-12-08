@@ -199,11 +199,71 @@ def ensure_base_model_auth(model_id: str) -> bool:
     return True
 
 
+def _localize_auto_maps(directory: Path) -> None:
+    """Bundle the Python modules referenced by Transformers' auto_map entries."""
+    code_repos = {}
+    updates = {}
+
+    def local_reference(ref):
+        if isinstance(ref, list):  # AutoTokenizer stores [slow, fast] class references.
+            return [local_reference(item) for item in ref]
+        if isinstance(ref, str) and "--" in ref:
+            repo, name = ref.split("--", 1)
+            module, _ = name.rsplit(".", 1)
+            code_repos.setdefault(repo, set()).add(module + ".py")
+            return name
+        return ref
+
+    for name in ("config.json", "tokenizer_config.json"):
+        path = directory / name
+        if not path.is_file():
+            continue
+        config = json.loads(path.read_text())
+        auto_map = config.get("auto_map", {})
+        # Older tokenizer configs store the class pair directly under auto_map.
+        if isinstance(auto_map, dict):
+            localized = {key: local_reference(ref) for key, ref in auto_map.items()}
+        else:
+            localized = local_reference(auto_map)
+        if localized != auto_map:
+            config["auto_map"] = localized
+            updates[path] = config
+
+    for repo, modules in code_repos.items():
+        snapshot_download(repo_id=repo, allow_patterns=["*.py"], local_dir=str(directory))
+        for module in modules:
+            if not (directory / module).is_file():
+                raise FileNotFoundError(f"Missing custom module {module} from {repo}")
+
+    # Keep the original references available for a retry if the download fails.
+    for path, config in updates.items():
+        with tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False) as tmp:
+            json.dump(config, tmp, indent=2)
+            tmp.write("\n")
+        shutil.copymode(path, tmp.name)
+        os.replace(tmp.name, path)
+
+
+def _check_weight_snapshot(directory: Path) -> None:
+    """The Hub can return a partial local directory after a network error."""
+    if not (directory / "config.json").is_file():
+        raise FileNotFoundError(f"Missing model config in {directory}")
+    for name in ("model.safetensors", "pytorch_model.bin"):
+        if (directory / name).is_file():
+            return
+        index = directory / (name + ".index.json")
+        if index.is_file():
+            shards = set(json.loads(index.read_text())["weight_map"].values())
+            if shards and all((directory / shard).is_file() for shard in shards):
+                return
+    raise FileNotFoundError(f"Incomplete PyTorch weights in {directory}")
+
+
 def cache_base_models(model_dir: str, force: bool = False) -> bool:
     """Download and cache the base transformer model(s) required by each fold.
 
     Reads each fold's config.json to discover the HuggingFace model ID, then
-    stores the full snapshot under <model_dir>/base_models/<org>--<model>/.
+    stores the PyTorch weights and custom code under base_models/<org>--<model>/.
     Returns True if all base models are cached successfully.
     """
     base_models_dir = os.path.join(model_dir, "base_models")
@@ -228,9 +288,9 @@ def cache_base_models(model_dir: str, force: bool = False) -> bool:
     all_ok = True
     for model_id in sorted(base_model_ids):
         local_name = model_id.replace("/", "--")
-        local_dir = os.path.join(base_models_dir, local_name)
-        already_cached = os.path.isdir(local_dir) and os.listdir(local_dir)
-        if already_cached and not force:
+        local_dir = Path(base_models_dir) / local_name
+        complete = local_dir / ".vhamster-offline-ready"
+        if complete.is_file() and not force:
             logger.info(f"Base model already cached: {model_id}")
             continue
         if not ensure_base_model_auth(model_id):
@@ -238,19 +298,29 @@ def cache_base_models(model_dir: str, force: bool = False) -> bool:
             continue
         logger.info(f"Downloading base model: {model_id}")
         try:
-            snapshot_download(repo_id=model_id, repo_type="model", local_dir=local_dir)
+            complete.unlink(missing_ok=True)
+            snapshot_download(
+                repo_id=model_id, repo_type="model", local_dir=str(local_dir),
+                ignore_patterns=["jax_model/*"],
+            )
+            _check_weight_snapshot(local_dir)
+            _localize_auto_maps(local_dir)
+            complete.touch()
             logger.info(f"Base model cached: {local_dir}")
         except Exception as e:
-            logger.warning(
-                f"Could not download base model '{model_id}': {e}\n"
-                "  If this model is gated on HuggingFace you must:\n"
-                f"    1. Request access at https://huggingface.co/{model_id}\n"
-                "    2. Run: huggingface-cli login\n"
-                "    3. Re-run: vhamster-install-models\n"
-                "  Users will still be prompted for HuggingFace credentials at runtime until "
-                "the base model is cached here."
-            )
+            logger.error(f"Could not prepare '{model_id}' for offline use: {e}")
             all_ok = False
+    # Inference prefers a bundled tokenizer when the ensemble provides one.
+    if all_ok:
+        root = Path(model_dir)
+        tokenizer_configs = [root / "tokenizer" / "tokenizer_config.json",
+                             *root.glob("fold_*/*/tokenizer_config.json")]
+        for path in tokenizer_configs:
+            try:
+                _localize_auto_maps(path.parent)
+            except Exception as e:
+                logger.error(f"Could not prepare tokenizer at {path} for offline use: {e}")
+                return False
     return all_ok
 
 
@@ -390,7 +460,8 @@ def main(outdir, force, debug, skip_base_model, only):
         logger.info("Skipping base transformer model download (--skip-base-model).")
     elif install_all or "ntv3" in selected:
         logger.info("Downloading NTv3 base transformer model for offline use...")
-        cache_base_models(model_dir, force)
+        if not cache_base_models(model_dir, force):
+            raise click.ClickException("Offline base model installation is incomplete.")
 
     logger.info("\n" + "=" * 60)
     logger.info("INSTALLATION SUMMARY")

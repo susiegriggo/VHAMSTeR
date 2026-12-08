@@ -626,6 +626,7 @@ def _run(args: Any) -> None:
                 pooling=fold_config.get("pooling", "mean"),
                 max_length=max_length,
                 base_model_name=_local_base if _local_base is not None else _hf_model_id,
+                base_tokenizer_name=_tok_source,
             )
         except Exception as model_err:
             err_str = str(model_err).lower()
