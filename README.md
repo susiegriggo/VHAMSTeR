@@ -1,6 +1,10 @@
 # VHAMSTeR
 ![](vhamsterlogo.png)
 
+[![PyPI version](https://img.shields.io/pypi/v/vhamster)](https://pypi.org/project/vhamster/)
+[![PyPI downloads](https://img.shields.io/pypi/dm/vhamster)](https://pypi.org/project/vhamster/)
+[![Conda downloads](https://img.shields.io/conda/dn/bioconda/vhamster)](https://anaconda.org/bioconda/vhamster)
+[![install with bioconda](https://img.shields.io/badge/install%20with-bioconda-brightgreen.svg?style=flat)](https://bioconda.github.io/recipes/vhamster/README.html)
 
 **V**irus **H**ost **A**ssignment **M**odel using **S**equence **T**ransformers and **R**eading-frames
 
@@ -136,7 +140,13 @@ The installer places files at:
 - `<install_root>/genomad_db/` — geNomad marker database
 - `<install_root>/base_models/` — NTv3 base transformer model
 
-> **HPC / headless systems:** If no browser is available, run `huggingface-cli login` in your terminal first, then run `vhamster-install-models`.
+> **HPC / headless systems:** If no browser is available, either run `huggingface-cli login` in your terminal first, or pass your token directly:
+> ```bash
+> vhamster-install-models --hf-token $HF_TOKEN
+> # or set the environment variable (safer — token won't appear in process listings):
+> export HF_TOKEN=hf_xxxx
+> vhamster-install-models
+> ```
 
 For an offline Slurm job, install on an internet-connected node into a directory visible inside the compute container. The Hugging Face account used during setup needs access to both the [NTv3 weights](https://huggingface.co/InstaDeepAI/NTv3_650M_pre) and the [NTv3 Python modules](https://huggingface.co/InstaDeepAI/ntv3_base_model).
 
@@ -210,6 +220,13 @@ this *Escherichia* phage.
 
 ## Run
 
+To see all available options:
+
+```bash
+vhamster --help            # common options
+vhamster --help-advanced   # all options including advanced/expert ones
+```
+
 Minimal example (models at their default installed location):
 
 ```bash
@@ -251,7 +268,7 @@ Use a non-default calibration parameters file:
 vhamster \
   --fasta /path/to/input.fasta \
   --output /path/to/results_dir \
-  --calibration-params /path/to/proportional_vector_scaling_scalar_nll_notclassbalanced_posthoc_fungi_nolength.json
+  --calibration-params /path/to/calibration.json
 ```
 
 ## Two-stage pipeline (HPC)
@@ -270,7 +287,7 @@ vhamster-features \
 This writes:
 - `features/batch_001/batch_001.arch_features.tsv` — per-chunk architectural features
 - `features/batch_001/batch_001.genomad_hits.json` — geNomad marker hits
-- `features/batch_001/batch_001.gene_predictions.tsv` — per-gene annotations
+- `features/batch_001/batch_001.viral_marker_genes.tsv` — per-gene annotations
 
 **Stage 2 — GLM inference (GPU node):**
 
@@ -287,13 +304,22 @@ The `--chunk-size` and `--overlap` values must match between the two stages (def
 
 ## Outputs
 
-For prefix `sampleA`, the unconditional output files are:
-- `/path/to/results_dir/sampleA.chunks.tsv` — per-chunk predictions
-- `/path/to/results_dir/sampleA.genomes.tsv` — genome-level consensus (mean-pooled over chunks)
-- `/path/to/results_dir/sampleA.folds.tsv` — per-fold predictions and GLM gate weights for all 5 ensemble members
+For prefix `sampleA`, these files are always produced:
 
-If the `--verbose` flag is passed, an additional file is generated:
-- `/path/to/results_dir/sampleA.verbose.tsv` — detailed per-fold uncalibrated stream probabilities, uncalibrated ensemble probabilities, and raw feature arrays.
+| File | Contents |
+|------|----------|
+| `sampleA.chunks.tsv` | Per-chunk host predictions with calibrated class probabilities |
+| `sampleA.genomes.tsv` | Genome-level consensus (mean-pooled over chunks) |
+| `sampleA.folds.tsv` | Per-fold calibrated predictions and GLM gate weights for all 5 ensemble members |
+| `sampleA.viral_marker_genes.tsv` | Genes with a geNomad viral marker hit (subset of all predicted genes) |
+| `sampleA.log` | Full run log |
+
+Optional additional files (pass one or both flags):
+
+| Flag | File | Contents |
+|------|------|----------|
+| `--model-scores` | `sampleA.model_scores.tsv` | Per-fold XGBoost, GLM and uncalibrated ensemble probabilities — use this to inspect individual model component scores |
+| `--save-features` | `sampleA.features.tsv` | Input features fed to the model per chunk — architectural stats and geNomad marker features |
 
 ### Chunk Naming Convention
 Sequences longer than the specified chunk size (default 10 kbp) are split into smaller fragments. The `accession` column for these fragments will include a `_chunk<start>_<end>` suffix (e.g., `NC_007026.1_chunk0_10000`). You can use this suffix or the `sampleA.genomes.tsv` file to join chunk-level predictions back to your original input sequences.
@@ -314,13 +340,17 @@ Sequences longer than the specified chunk size (default 10 kbp) are split into s
 - `accession`, `fold`, `predicted_host`, `confidence`, `glm_gate_weight`
 - calibrated class probability columns
 
-**Verbose file columns include:**
+**Model scores file (`--model-scores`) columns include:**
 - `accession`, `fold`, `n_genes`, `predicted_host`, `confidence`, `glm_gate_weight`
 - calibrated class probability columns
 - `xgb_<class>` (pure, uncalibrated XGBoost probabilities)
 - `glm_<class>` (pure, uncalibrated GLM probabilities)
 - `uncalibrated_ensemble_<class>` (the exact mathematical output of the dynamic gate before temperature scaling)
-- All raw architectural and marker features
+
+**Features file (`--save-features`) columns include:**
+- `accession`
+- All architectural features (gene density, fragment size, etc.)
+- All geNomad marker features
 
 ## Performance & Batching Tips
 
@@ -339,23 +369,22 @@ vhamster --fasta seq3.fasta --output out/ --prefix seq3
 cat seq1.fasta seq2.fasta seq3.fasta > all_seqs.fasta
 vhamster --fasta all_seqs.fasta --output out/ --prefix all_seqs
 ```
-## Citation 
-Preprint coming soon! 
 
 ## Citation 
+If you use VHAMSTeR please cite the preprint: 
 
-**Preprint coming soon!** 
+Grigson S. R., Neri, U., Roux, S. (2026).  Viral host assignment across the tree of life with VHAMSTeR. *bioRxiv*, [https://www.biorxiv.org/content/10.64898/2026.10.23.761443v1](https://www.biorxiv.org/content/10.64898/2026.10.23.761443v1)
 
 If you use VHAMSTeR in your research, please also cite the foundational tools that power our feature extraction pipeline:
 
-* **geNomad (Viral marker database and specificity concepts):**
+* **geNomad (Viral marker database and specificity concepts)** \
   Camargo, A. P., Roux, S., Schulz, F., Babinski, M., Xu, Y., Hu, B., Chain, P. S. G., Nayfach, S., & Kyrpides, N. C. (2023). Identification of mobile genetic elements with geNomad. *Nature Biotechnology*, 42, 277-280. [https://doi.org/10.1038/s41587-023-01953-y](https://doi.org/10.1038/s41587-023-01953-y)
 
-* **Pyrodigal-gv / Prodigal (Viral gene prediction):**
+* **Pyrodigal-gv / Prodigal (Viral gene prediction)** \
   Larralde, M. (2022). Pyrodigal: Python bindings and interface to Prodigal. *Journal of Open Source Software*, 7(72), 4296. [https://doi.org/10.21105/joss.04296](https://doi.org/10.21105/joss.04296)
   Hyatt, D., Chen, G. L., LoCascio, P. F., Land, M. L., Larimer, F. W., & Hauser, L. J. (2010). Prodigal: prokaryotic gene recognition and translation initiation site identification. *BMC Bioinformatics*, 11(1), 1-11. [https://doi.org/10.1186/1471-2105-11-119](https://doi.org/10.1186/1471-2105-11-119)
 
-* **MMseqs2 (Fast protein sequence search):**
+* **MMseqs2 (Fast protein sequence search)** \
   Steinegger, M., & Söding, J. (2017). MMseqs2 enables sensitive protein sequence searching for the analysis of massive data sets. *Nature Biotechnology*, 35(11), 1026-1028. [https://doi.org/10.1038/nbt.3988](https://doi.org/10.1038/nbt.3988)
 
 ## License Agreement
